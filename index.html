@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voxel Game</title>
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #0b0e12; height: 100%; }
+  #game { display: block; width: 100vw; height: 100vh; }
+  #hint {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    color: #fff; background: rgba(0,0,0,.55); padding: 12px 18px; border-radius: 6px;
+    font: 14px/1.5 monospace; pointer-events: none; text-align: center;
+  }
+  #stats {
+    position: fixed; left: 8px; top: 8px; color: #cfe8ff; font: 12px/1.4 monospace;
+    background: rgba(0,0,0,.35); padding: 6px 8px; border-radius: 4px; white-space: pre;
+    pointer-events: none;
+  }
+  #err {
+    position: fixed; left: 8px; bottom: 8px; max-width: 70vw; max-height: 40vh; overflow: auto;
+    color: #ffb4b4; background: rgba(60,0,0,.85); font: 12px/1.4 monospace; padding: 8px 10px;
+    border-radius: 4px; white-space: pre-wrap; display: none; z-index: 99;
+  }
+  #cross {
+    position: fixed; left: 50%; top: 50%; width: 14px; height: 14px;
+    transform: translate(-50%, -50%); pointer-events: none; mix-blend-mode: difference;
+  }
+  #cross::before, #cross::after {
+    content: ''; position: absolute; background: #ccc;
+  }
+  #cross::before { left: 6px; top: 0; width: 2px; height: 14px; }
+  #cross::after { left: 0; top: 6px; width: 14px; height: 2px; }
+  #hotbar {
+    position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+    display: flex; gap: 4px; pointer-events: none;
+  }
+  .slot {
+    width: 40px; height: 40px; position: relative; box-sizing: border-box;
+    border: 2px solid rgba(0,0,0,.55); background: rgba(20,20,20,.45); border-radius: 3px;
+  }
+  .slot.sel { border-color: #fff; box-shadow: 0 0 6px rgba(255,255,255,.7); }
+  .slot canvas {
+    width: 100%; height: 100%; image-rendering: pixelated; display: block;
+  }
+  .slot .count {
+    position: absolute; right: 2px; bottom: 0; color: #fff; font: 11px/1 monospace;
+    text-shadow: 1px 1px 0 #000; pointer-events: none;
+  }
+  .slot .dur {
+    position: absolute; left: 3px; right: 3px; bottom: 2px; height: 2px;
+    background: #0f0; pointer-events: none;
+  }
+  #xpbar {
+    position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%);
+    width: 396px; height: 5px; background: rgba(0,0,0,.6); border-radius: 2px;
+    pointer-events: none;
+  }
+  #xpfill { height: 100%; width: 0%; background: #7ee31f; border-radius: 2px; }
+  #xplevel {
+    position: absolute; left: 50%; top: -15px; transform: translateX(-50%);
+    color: #7ee31f; font: bold 12px monospace; text-shadow: 1px 1px 0 #000;
+  }
+  #vitals {
+    position: fixed; left: 50%; bottom: 70px; transform: translateX(-50%);
+    width: 396px; display: flex; justify-content: space-between; align-items: flex-end;
+    pointer-events: none;
+  }
+  #vitals canvas { width: 180px; height: 18px; image-rendering: pixelated; display: block; }
+  #vitals-right { display: flex; flex-direction: column; gap: 2px; }
+  #held { position: fixed; width: 40px; height: 40px; pointer-events: none; z-index: 60; display: none; }
+  .screen {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.45); z-index: 40;
+  }
+  .panel {
+    background: rgba(24,24,24,.95); border: 2px solid #555; border-radius: 6px;
+    padding: 14px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .stitle { color: #ddd; font: 14px monospace; }
+  .srow { display: flex; align-items: center; gap: 10px; justify-content: center; }
+  .sgrid { display: grid; gap: 4px; }
+  .screen .slot { background: rgba(70,70,70,.55); cursor: pointer; }
+  .sarrow { color: #ddd; font: 22px monospace; }
+  #furn-flame { width: 14px; height: 14px; background: #222; position: relative; overflow: hidden; }
+  #furn-flamefill { position: absolute; bottom: 0; left: 0; right: 0; height: 0%; background: #f7a83c; }
+  #furn-progress { width: 24px; height: 5px; background: #222; }
+  #furn-progressfill { height: 100%; width: 0%; background: #ddd; }
+  #flash {
+    position: fixed; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(ellipse at center, rgba(255,0,0,0) 40%, rgba(200,0,0,.9) 100%);
+  }
+  #death {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(80, 0, 0, .45); z-index: 50;
+  }
+  #death-box { text-align: center; color: #fff; font: 16px/1.6 monospace; }
+  #death-box h1 { font-size: 32px; margin: 0 0 8px; }
+  #death-box p { margin: 0 0 16px; color: #ffb4b4; }
+  #death-respawn {
+    font: 16px monospace; padding: 8px 24px; cursor: pointer;
+    background: #2b2b2b; color: #fff; border: 2px solid #fff; border-radius: 4px;
+  }
+  #title {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: linear-gradient(#3a6ea8 0%, #7fb069 100%); z-index: 70;
+  }
+  #title-box { text-align: center; color: #fff; font: 15px/1.7 monospace; }
+  #title-box h1 { font-size: 48px; margin: 0 0 4px; text-shadow: 3px 3px 0 rgba(0,0,0,.35); }
+  #title-box .tag { color: #dff0d8; margin-bottom: 22px; }
+  #title-box input {
+    font: 16px monospace; padding: 7px 10px; width: 160px; text-align: center;
+    background: rgba(0,0,0,.35); color: #fff; border: 2px solid #fff; border-radius: 4px;
+  }
+  #title-box button {
+    font: 16px monospace; padding: 9px 26px; margin: 6px; cursor: pointer;
+    background: #2b2b2b; color: #fff; border: 2px solid #fff; border-radius: 4px;
+  }
+  #title-box button:disabled { opacity: .4; cursor: default; }
+  #title-box .blurb { margin-top: 20px; color: rgba(255,255,255,.8); font-size: 12px; }
+  #pause {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.5); z-index: 60;
+  }
+  #pause-box {
+    background: rgba(24,24,24,.95); border: 2px solid #555; border-radius: 6px;
+    padding: 18px 26px; color: #ddd; font: 14px/2 monospace; text-align: center; min-width: 300px;
+  }
+  #pause-box h2 { margin: 0 0 10px; font-size: 20px; }
+  #pause-box .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  #pause-box button {
+    font: 14px monospace; padding: 7px 18px; margin: 10px 4px 0; cursor: pointer;
+    background: #2b2b2b; color: #fff; border: 2px solid #fff; border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<div id="hint">Click to play &mdash; WASD move, Space jump/swim, Shift sprint, E inventory, F3 debug</div>
+<div id="stats"></div>
+<div id="cross"></div>
+<div id="vitals">
+  <canvas id="hearts" width="90" height="9"></canvas>
+  <div id="vitals-right">
+    <canvas id="bubbles" width="90" height="9"></canvas>
+    <canvas id="hunger" width="90" height="9"></canvas>
+  </div>
+</div>
+<div id="xpbar"><div id="xpfill"></div><span id="xplevel"></span></div>
+<div id="hotbar"></div>
+<div id="flash"></div>
+<div id="held"></div>
+<div id="screen-inv" class="screen">
+  <div class="panel">
+    <div class="stitle">Inventory</div>
+    <div class="srow">
+      <div id="inv-grid" class="sgrid" style="grid-template-columns: repeat(2, 44px);"></div>
+      <div class="sarrow">&#8594;</div>
+      <div id="inv-result" class="sgrid"></div>
+    </div>
+    <div id="inv-main" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+    <div id="inv-hot" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+  </div>
+</div>
+<div id="screen-table" class="screen">
+  <div class="panel">
+    <div class="stitle">Crafting</div>
+    <div class="srow">
+      <div id="table-grid" class="sgrid" style="grid-template-columns: repeat(3, 44px);"></div>
+      <div class="sarrow">&#8594;</div>
+      <div id="table-result" class="sgrid"></div>
+    </div>
+    <div id="table-main" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+    <div id="table-hot" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+  </div>
+</div>
+<div id="screen-furnace" class="screen">
+  <div class="panel">
+    <div class="stitle">Furnace</div>
+    <div class="srow">
+      <div class="sgrid" style="grid-template-rows: repeat(3, 44px); align-items: center; justify-items: center;">
+        <div id="furn-input" class="sgrid"></div>
+        <div id="furn-flame"><div id="furn-flamefill"></div></div>
+        <div id="furn-fuel" class="sgrid"></div>
+      </div>
+      <div class="sarrow">&#8594;<div id="furn-progress"><div id="furn-progressfill"></div></div></div>
+      <div id="furn-output" class="sgrid"></div>
+    </div>
+    <div id="furn-main" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+    <div id="furn-hot" class="sgrid" style="grid-template-columns: repeat(9, 44px);"></div>
+  </div>
+</div>
+<div id="death">
+  <div id="death-box">
+    <h1>You died</h1>
+    <p id="death-cause"></p>
+    <button id="death-respawn">Respawn</button>
+  </div>
+</div>
+<div id="title">
+  <div id="title-box">
+    <h1>Blockwild</h1>
+    <div class="tag">a voxel sandbox</div>
+    <div><label>seed <input id="title-seed" value="1337" maxlength="12"></label></div>
+    <div>
+      <button id="title-play">Play</button>
+      <button id="title-continue" disabled>Continue</button>
+    </div>
+    <div class="blurb">
+      WASD move &middot; Space jump/swim &middot; Shift sprint &middot; E inventory &middot; F3 debug &middot; Esc pause<br>
+      LMB break/attack &middot; RMB place/eat/use &middot; 1-9/wheel select &middot; F fly
+    </div>
+  </div>
+</div>
+<div id="pause">
+  <div id="pause-box">
+    <h2>Paused</h2>
+    <div class="row"><span>Render distance</span><span><input id="pause-rd" type="range" min="2" max="10" step="1" value="6"> <span id="pause-rd-label">6</span></span></div>
+    <div class="row"><span>Volume</span><span><input id="pause-volume" type="range" min="0" max="1" step="0.05" value="0.5"></span></div>
+    <div class="row"><span>Mute</span><input id="pause-mute" type="checkbox"></div>
+    <div class="row"><span>Peaceful mode</span><input id="pause-peaceful" type="checkbox"></div>
+    <div>
+      <button id="pause-resume">Resume</button>
+      <button id="pause-savequit">Save &amp; Quit</button>
+    </div>
+  </div>
+</div>
+<div id="err"></div>
+<script>
+  window.onerror = function (msg, src, line, col, err) {
+    var el = document.getElementById('err');
+    el.style.display = 'block';
+    el.textContent += msg + '\n' + (err && err.stack ? err.stack : (src + ':' + line + ':' + col)) + '\n\n';
+  };
+</script>
+<script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
