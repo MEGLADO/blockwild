@@ -38,12 +38,26 @@ export function collectSave(world, ctx) {
   return { meta, chunks };
 }
 
+const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+
 // Validate + queue a loaded save for application. Returns false on corrupt or
 // mismatched input (caller falls back to a fresh world).
 export function applySave(world, save) {
   if (!save || typeof save !== 'object') return false;
   const m = save.meta;
-  if (!m || !Number.isInteger(m.seed) || typeof m.worldTime !== 'number') return false;
+  if (!m || !Number.isInteger(m.seed) || !isNum(m.worldTime)) return false;
+  if (m.player !== undefined) {
+    const p = m.player;
+    if (!p || typeof p !== 'object') return false;
+    if (p.pos !== undefined && !(p.pos && isNum(p.pos.x) && isNum(p.pos.y) && isNum(p.pos.z))) return false;
+  }
+  for (const key of ['stats', 'xp']) {
+    const o = m[key];
+    if (o === undefined) continue;
+    if (!o || typeof o !== 'object') return false;
+    for (const v of Object.values(o)) if (!isNum(v)) return false;
+  }
+  if (m.inventory !== undefined && !Array.isArray(m.inventory)) return false;
   if (!(save.chunks instanceof Map)) return false;
   for (const [key, bytes] of save.chunks) {
     if (!/^-?\d+,-?\d+$/.test(key) || !(bytes instanceof Uint8Array)) return false;
