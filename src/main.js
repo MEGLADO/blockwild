@@ -9,7 +9,7 @@
 // paused (physics + breaking stop, rendering continues).
 
 import * as THREE from 'three';
-import { RENDER_DISTANCE, SEED } from './core/config.js';
+import { RENDER_DISTANCE } from './core/config.js';
 import { BLOCK, BLOCKS } from './world/blocks.js';
 import { buildAtlas } from './render/atlas.js';
 import { World } from './world/world.js';
@@ -39,6 +39,8 @@ import { Screens } from './ui/inventory.js';
 import { TitleScreen } from './ui/title.js';
 import { PauseMenu } from './ui/menus.js';
 import { DebugOverlay } from './ui/debug.js';
+import { Toast } from './ui/toast.js';
+import { reportError, setErrorSink, installGlobalErrorHandlers } from './core/errors.js';
 import { SFX } from './audio/sfx.js';
 import {
   CYCLE_LEN, sunElevation, skyFactor, bucket, isNight, clockHHMM,
@@ -46,6 +48,21 @@ import {
 
 const canvas = document.getElementById('game');
 const hintEl = document.getElementById('hint');
+
+// Error plumbing first: everything below can report through it.
+const toast = new Toast();
+setErrorSink((message) => toast.show(message));
+installGlobalErrorHandlers();
+
+// requestPointerLock rejects (Chrome) when the browser refuses the request —
+// e.g. no user gesture, or too soon after an exit. Nothing to recover, but the
+// rejection must not surface as an unhandled one.
+function lockPointer() {
+  const p = canvas.requestPointerLock();
+  if (p && typeof p.catch === 'function') {
+    p.catch((e) => console.warn('pointer lock refused', e));
+  }
+}
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
@@ -61,14 +78,24 @@ camera.rotation.set(-0.5, 0.6, 0);
 // Title flow: Play clears the old save and starts fresh; Continue loads it.
 const title = new TitleScreen();
 const sfx = new SFX();
-title.onPlay = (seed) => { clearSave().finally(() => bootGame(seed, null)); };
+title.onPlay = (seed) => {
+  // clearSave reports its own failures; a stale save must not block a new game.
+  clearSave().finally(() => bootGame(seed, null));
+};
 title.onContinue = () => {
   readSave().then((save) => {
     if (save) bootGame(save.meta.seed, save);
     else bootGame(Number(title.seedInput.value) || 1337, null); // save vanished
+  }, (e) => {
+    reportError('continue', e, 'Could not load the save — starting a new world');
+    bootGame(Number(title.seedInput.value) || 1337, null);
   });
 };
-hasSave().then((ok) => title.show(ok));
+// A rejection here used to leave the title screen hidden forever (black page).
+hasSave().then(
+  (ok) => title.show(ok),
+  (e) => { reportError('save probe', e, 'Could not check for a saved world'); title.show(false); },
+);
 
 // Slow title-screen backdrop spin while no game is running.
 let gameStarted = false;
@@ -136,7 +163,12 @@ function bootGame(seed, save) {
 
   // --- save restore (Continue) ------------------------------------------------
   let worldTime = 60;   // seconds into the day/night cycle (t=0 is sunrise)
-  if (save && applySave(world, save)) {
+  const restored = save ? applySave(world, save) : false;
+  if (save && !restored) {
+    reportError('save restore', new Error('save failed validation'),
+      'Saved world was unreadable — starting a fresh one');
+  }
+  if (restored) {
     const m = save.meta;
     worldTime = m.worldTime;
     if (m.player && m.player.pos) {
@@ -158,11 +190,20 @@ function bootGame(seed, save) {
     }
   }
 
+  // Resolves to true only when the world actually reached IndexedDB; writeSave
+  // reports the failure itself, so callers only decide what to do about it.
   function doSave() {
-    return writeSave(collectSave(world, {
-      seed: SEED, worldTime, player: physics, mode: controller.mode,
-      stats, xp, inventory: hotbar, furnaces,
-    }));
+    let snapshot;
+    try {
+      snapshot = collectSave(world, {
+        seed, worldTime, player: physics, mode: controller.mode,
+        stats, xp, inventory: hotbar, furnaces,
+      });
+    } catch (e) {
+      reportError('save collect', e, 'Saving the world failed — progress may be lost');
+      return Promise.resolve(false);
+    }
+    return writeSave(snapshot);
   }
 
   // --- sfx event wiring ---------------------------------------------------------
@@ -211,16 +252,16 @@ function bootGame(seed, save) {
     physics.vel.x = 0; physics.vel.y = 0; physics.vel.z = 0;
     physics.fallDistance = 0;
     deathScreen.hide();
-    canvas.requestPointerLock();
+    lockPointer();
   };
   screens.onClose = () => {
-    if (!stats.dead) canvas.requestPointerLock();
+    if (!stats.dead) lockPointer();
   };
 
   // Pause menu (Esc during play).
   pauseMenu.onResume = () => {
     pauseMenu.hide();
-    canvas.requestPointerLock();
+    lockPointer();
   };
   pauseMenu.onChange = (s) => {
     world.setRenderDistance(s.renderDistance);
@@ -230,9 +271,13 @@ function bootGame(seed, save) {
     sfx.setMuted(s.muted);
     mobs.peaceful = s.peaceful;
   };
+  // Quitting on a failed save would silently discard the session, so stay in
+  // the game (the failure is already on screen) and let the player retry.
   pauseMenu.onSaveQuit = () => {
-    pauseMenu.hide();
-    doSave().finally(() => location.reload());
+    doSave().then((ok) => {
+      if (ok) location.reload();
+      else toast.show('Save failed — staying in the world so nothing is lost');
+    });
   };
 
   // Target highlight + crack overlay.
@@ -325,7 +370,7 @@ function bootGame(seed, save) {
   });
 
   // First lock: from the Play/Continue click gesture.
-  canvas.requestPointerLock();
+  lockPointer();
 
   // --- loop ---------------------------------------------------------------------
   const clock = new THREE.Clock();
@@ -432,7 +477,7 @@ function bootGame(seed, save) {
         const ccx = Math.floor(p.x / 16), ccz = Math.floor(p.z / 16);
         const hx = Math.floor(p.x), hy = Math.floor(p.y), hz = Math.floor(p.z);
         debug.set(
-          `Blockwild F3 — seed ${SEED}\n` +
+          `Blockwild F3 — seed ${seed}\n` +
           `fps ${fps} calls ${renderer.info.render.calls} tris ${renderer.info.render.triangles}\n` +
           `xyz ${p.x.toFixed(1)} ${p.y.toFixed(1)} ${p.z.toFixed(1)} chunk ${ccx} ${ccz}\n` +
           `biome ${biomeAt(hx, hz)} light sky ${world.getSky(hx, hy, hz)} blk ${world.getBlk(hx, hy, hz)}\n` +

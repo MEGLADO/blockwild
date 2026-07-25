@@ -4,6 +4,8 @@
 // noise voices; every voice is a tiny oscillator/filtered-noise envelope.
 // Volume 0-1 and a mute flag drive the master gain (pause-menu settings).
 
+import { reportError } from '../core/errors.js';
+
 export class SFX {
   constructor() {
     this.ctx = null;
@@ -12,21 +14,38 @@ export class SFX {
     this.muted = false;
     this._noiseBuf = null;
     this._wind = null;
+    this._failed = false; // audio init failed once; don't retry every click
   }
 
+  // Called from input handlers: a broken/blocked AudioContext must leave the
+  // game playable (silent), so failures are reported and audio stays disabled
+  // rather than throwing out of the click handler.
   ensure() {
-    if (!this.ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      this.ctx = new AC();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : this.volume;
-      this.master.connect(this.ctx.destination);
-      const len = this.ctx.sampleRate;
-      this._noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-      const d = this._noiseBuf.getChannelData(0);
-      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    if (this._failed) return;
+    try {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) throw new Error('WebAudio unsupported');
+        this.ctx = new AC();
+        this.master = this.ctx.createGain();
+        this.master.gain.value = this.muted ? 0 : this.volume;
+        this.master.connect(this.ctx.destination);
+        const len = this.ctx.sampleRate;
+        this._noiseBuf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = this._noiseBuf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      }
+      if (this.ctx.state === 'suspended') {
+        const p = this.ctx.resume();
+        if (p && typeof p.catch === 'function') {
+          p.catch((e) => console.warn('audio resume failed', e));
+        }
+      }
+    } catch (e) {
+      this._failed = true;
+      this.ctx = null;
+      reportError('audio', e, 'Sound is unavailable — playing without audio');
     }
-    if (this.ctx.state === 'suspended') this.ctx.resume();
   }
 
   setVolume(v) {
