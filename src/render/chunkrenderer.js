@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { CHUNK_X, CHUNK_Z } from '../core/config.js';
 import { meshChunk } from '../world/mesher.js';
+import { reportErrorOnce } from '../core/errors.js';
 
 const REBUILD_BUDGET = 4;
 
@@ -43,7 +44,11 @@ export class ChunkRenderer {
     try {
       data = meshChunk(chunk, this.world, this.atlas.uv, this.skyFactor);
     } catch (e) {
-      console.error('meshing failed for chunk', chunk.cx, chunk.cz, e); // skip, keep loop alive
+      // Skip this chunk to keep the frame loop alive; it stays unmeshed (a
+      // hole in the world) so the player is told once that something is wrong.
+      console.error('meshing failed for chunk', chunk.cx, chunk.cz, e);
+      reportErrorOnce('mesh', 'chunk meshing', e,
+        'Some chunks failed to render — see console');
       chunk.dirty = false;
       return;
     }

@@ -25,7 +25,14 @@ export class Controller {
     this.onLockChange = null; // callback(locked) — main.js toggles the HUD hint
 
     dom.addEventListener('click', () => {
-      if (!this.locked) dom.requestPointerLock();
+      if (this.locked) return;
+      // Chrome returns a promise that rejects when the request is refused
+      // (no gesture, too soon after an exit); log it instead of leaking an
+      // unhandled rejection.
+      const p = dom.requestPointerLock();
+      if (p && typeof p.catch === 'function') {
+        p.catch((e) => console.warn('pointer lock refused', e));
+      }
     });
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === dom;

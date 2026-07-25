@@ -19,6 +19,7 @@ import { Chunk } from './chunk.js';
 import { generateChunk } from './worldgen.js';
 import { BLOCK, isSolid } from './blocks.js';
 import { lightChunk } from './lighting.js';
+import { reportErrorOnce } from '../core/errors.js';
 
 const GEN_BUDGET = 4;   // chunks generated per update call
 const LIGHT_BUDGET = 4; // chunks lit per update call
@@ -35,6 +36,7 @@ export class World {
     this.pendingOverlay = null; // M7 save: Map<"cx,cz", Uint8Array> applied on generate
     this._last = null;      // 1-entry chunk lookup cache for accessor hot loops
     this._snap = null;      // reusable border-light snapshot for setBlock relights
+    this._failed = new Set(); // "cx,cz" of chunks whose generation threw
   }
 
   // Live-applied by the pause menu: update() streams by this radius and the
@@ -210,7 +212,8 @@ export class World {
         const d2 = dx * dx + dz * dz;
         if (d2 > rd * rd) continue;
         const cx = ccx + dx, cz = ccz + dz;
-        if (!this.chunks.has(cx + ',' + cz)) missing.push({ cx, cz, d2 });
+        const key = cx + ',' + cz;
+        if (!this.chunks.has(key) && !this._failed.has(key)) missing.push({ cx, cz, d2 });
       }
     }
     missing.sort((a, b) => a.d2 - b.d2);
@@ -227,7 +230,12 @@ export class World {
           chunk.edited = true;
         }
       } catch (e) {
-        console.error('chunkgen failed at', cx, cz, e); // log + skip, keep loop alive
+        // Skip and blacklist: retrying every update would rethrow forever and
+        // starve the generation budget for chunks that can still load.
+        console.error('chunkgen failed at', cx, cz, e);
+        this._failed.add(cx + ',' + cz);
+        reportErrorOnce('chunkgen', 'chunk generation', e,
+          'Some chunks failed to generate — see console');
         continue;
       }
       this.chunks.set(cx + ',' + cz, chunk);
@@ -245,7 +253,18 @@ export class World {
           !this.chunks.has((c.cx + 1) + ',' + c.cz) ||
           !this.chunks.has(c.cx + ',' + (c.cz - 1)) ||
           !this.chunks.has(c.cx + ',' + (c.cz + 1))) continue;
-      lightChunk(this, c);
+      try {
+        lightChunk(this, c);
+      } catch (e) {
+        // An unlit chunk still renders (light accessors default to open sky),
+        // so mark it lit and move on rather than throwing out of the frame.
+        console.error('lighting failed at', c.cx, c.cz, e);
+        reportErrorOnce('lighting', 'chunk lighting', e,
+          'Some chunks failed to light — see console');
+        c.lit = true;
+        lightBudget--;
+        continue;
+      }
       c.dirty = true;
       this._dirty(c.cx - 1, c.cz); this._dirty(c.cx + 1, c.cz);
       this._dirty(c.cx, c.cz - 1); this._dirty(c.cx, c.cz + 1);
