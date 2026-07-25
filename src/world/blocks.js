@@ -14,6 +14,8 @@
 // model = 'cube' (6-face) or 'cross' (two intersecting quads, MC plant-style).
 // targetable = raycast can aim at it (break/place-against); false for air/water.
 
+import { clamp } from '../core/math.js';
+
 function def(id, name, solid, opaque, hardness, drops, tex, opts = {}) {
   return {
     id, name, solid, opaque, transparent: !opaque, hardness, drops, tex,
@@ -90,6 +92,6 @@ export function isWater(id) {
 export function waterLevel(id) { return BLOCKS[id].waterLevel; }
 // Block id for a given water level (clamped to 0..7).
 export function waterIdForLevel(level) {
-  const l = Math.max(0, Math.min(7, level));
+  const l = clamp(level, 0, 7);
   return l === 0 ? BLOCK.WATER : BLOCK['WATER' + l];
 }

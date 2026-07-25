@@ -7,6 +7,7 @@
 // M5: green XP bar with level number between vitals and hotbar.
 
 import { makeSlotCell, SlotRenderer } from './slotview.js';
+import { clamp } from '../core/math.js';
 
 // 7x6 pixel icons, drawn into 90x9 canvases (10 icons at 9px pitch).
 const HEART = [
@@ -97,7 +98,7 @@ export class HUD {
     const gh = this.heartsCtx;
     gh.clearRect(0, 0, 90, 9);
     for (let i = 0; i < 10; i++) {
-      const fill = Math.max(0, Math.min(2, st.hp - i * 2)); // 0 empty, 1 half, 2 full
+      const fill = clamp(st.hp - i * 2, 0, 2); // 0 empty, 1 half, 2 full
       for (let y = 0; y < 6; y++) {
         for (let x = 0; x < 7; x++) {
           if (HEART[y][x] !== 'X') continue;
@@ -110,7 +111,7 @@ export class HUD {
     const gf = this.hungerCtx;
     gf.clearRect(0, 0, 90, 9);
     for (let i = 0; i < 10; i++) { // icon 0 is rightmost; drains right-to-left
-      const fill = Math.max(0, Math.min(2, st.hunger - i * 2));
+      const fill = clamp(st.hunger - i * 2, 0, 2);
       const x0 = 90 - (i + 1) * 9 + 1;
       for (let y = 0; y < 6; y++) {
         for (let x = 0; x < 7; x++) {

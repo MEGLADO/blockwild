@@ -11,6 +11,7 @@
 // takes output (takeOutput). No orientation state on the block (M7 polish).
 
 import { BLOCK } from '../world/blocks.js';
+import { cellKey } from '../core/keys.js';
 import { slotKey, parseKey, getItem } from './items.js';
 import { STACK_CAP } from './inventory.js';
 
@@ -59,10 +60,10 @@ export class FurnaceManager {
     this.furnaces = new Map(); // "x,y,z" -> furnace state
   }
 
-  get(x, y, z) { return this.furnaces.get(x + ',' + y + ',' + z) || null; }
+  get(x, y, z) { return this.furnaces.get(cellKey(x, y, z)) || null; }
 
   onBlockChanged(x, y, z, prev, next) {
-    const k = x + ',' + y + ',' + z;
+    const k = cellKey(x, y, z);
     if (next === BLOCK.FURNACE && !this.furnaces.has(k)) {
       this.furnaces.set(k, newFurnace());
     } else if (prev === BLOCK.FURNACE && next !== BLOCK.FURNACE) {

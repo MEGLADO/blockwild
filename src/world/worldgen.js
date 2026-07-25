@@ -8,6 +8,7 @@
 import { SEED, setSeed, SEA_LEVEL, CHUNK_X, CHUNK_Z, WORLD_H } from '../core/config.js';
 import { SimplexNoise } from '../core/noise.js';
 import { hash2, hash3 } from '../core/rng.js';
+import { clamp } from '../core/math.js';
 import { BLOCK } from './blocks.js';
 
 let contNoise, tempNoise, humNoise, detailNoise, mountNoise;
@@ -56,12 +57,12 @@ function heightFromClimate({ cont }, biome, x, z) {
     h = 26 + cont * 12 + detail;            // always below SEA_LEVEL
   } else if (biome === 'mountains') {
     const r = 1 - Math.abs(mountNoise.noise2(x * 0.012, z * 0.012)); // ridged 0..1
-    const m = Math.min(1, Math.max(0, (cont - MOUNT_T) / 0.25));     // biome mask
+    const m = clamp((cont - MOUNT_T) / 0.25, 0, 1);                 // biome mask
     h = 33 + detail + r * r * 58 * m;       // peaks ~95
   } else {
     h = 32 + cont * 8 + detail;             // gentle plains/forest/desert
   }
-  return Math.max(4, Math.min(WORLD_H - 8, Math.floor(h)));
+  return clamp(Math.floor(h), 4, WORLD_H - 8);
 }
 
 export function biomeAt(x, z) {
