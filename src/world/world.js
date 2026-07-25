@@ -19,6 +19,8 @@ import { Chunk } from './chunk.js';
 import { generateChunk } from './worldgen.js';
 import { BLOCK, isSolid } from './blocks.js';
 import { lightChunk } from './lighting.js';
+import { chunkKey } from '../core/keys.js';
+import { clamp } from '../core/math.js';
 
 const GEN_BUDGET = 4;   // chunks generated per update call
 const LIGHT_BUDGET = 4; // chunks lit per update call
@@ -40,7 +42,7 @@ export class World {
   // Live-applied by the pause menu: update() streams by this radius and the
   // unload radius follows.
   setRenderDistance(n) {
-    this.renderDistance = Math.max(2, Math.min(10, Math.round(n)));
+    this.renderDistance = clamp(Math.round(n), 2, 10);
   }
 
   // Fast chunk lookup: border scans hit the same chunk thousands of times in a
@@ -50,7 +52,7 @@ export class World {
   _chunkAt(cx, cz) {
     const l = this._last;
     if (l && l.cx === cx && l.cz === cz) return l.c;
-    const c = this.chunks.get(cx + ',' + cz) || null;
+    const c = this.chunks.get(chunkKey(cx, cz)) || null;
     if (c) this._last = { cx, cz, c };
     return c;
   }
@@ -95,7 +97,7 @@ export class World {
   setBlock(x, y, z, id) {
     if (y < 0 || y >= WORLD_H) return false;
     const cx = Math.floor(x / CHUNK_X), cz = Math.floor(z / CHUNK_Z);
-    const c = this.chunks.get(cx + ',' + cz);
+    const c = this.chunks.get(chunkKey(cx, cz));
     if (!c) return false;
     const lx = x - cx * CHUNK_X, lz = z - cz * CHUNK_Z;
     const prev = c.get(lx, y, lz);
@@ -121,14 +123,14 @@ export class World {
     for (const e of edits) {
       if (e.y < 0 || e.y >= WORLD_H) continue;
       const cx = Math.floor(e.x / CHUNK_X), cz = Math.floor(e.z / CHUNK_Z);
-      const c = this.chunks.get(cx + ',' + cz);
+      const c = this.chunks.get(chunkKey(cx, cz));
       if (!c) continue;
       const lx = e.x - cx * CHUNK_X, lz = e.z - cz * CHUNK_Z;
       const prev = c.get(lx, e.y, lz);
       if (prev === e.id) continue;
       c.set(lx, e.y, lz, e.id);
       c.edited = true; // M7 persistence
-      touched.set(cx + ',' + cz, c);
+      touched.set(chunkKey(cx, cz), c);
       fired.push([e.x, e.y, e.z, prev, e.id]);
     }
     for (const c of touched.values()) {
@@ -185,12 +187,12 @@ export class World {
   }
 
   _relightNeighbor(cx, cz) {
-    const n = this.chunks.get(cx + ',' + cz);
+    const n = this.chunks.get(chunkKey(cx, cz));
     if (n && n.lit) { lightChunk(this, n); n.dirty = true; }
   }
 
   _dirty(cx, cz) {
-    const c = this.chunks.get(cx + ',' + cz);
+    const c = this.chunks.get(chunkKey(cx, cz));
     if (c) c.dirty = true;
   }
 
@@ -210,7 +212,7 @@ export class World {
         const d2 = dx * dx + dz * dz;
         if (d2 > rd * rd) continue;
         const cx = ccx + dx, cz = ccz + dz;
-        if (!this.chunks.has(cx + ',' + cz)) missing.push({ cx, cz, d2 });
+        if (!this.chunks.has(chunkKey(cx, cz))) missing.push({ cx, cz, d2 });
       }
     }
     missing.sort((a, b) => a.d2 - b.d2);
@@ -221,7 +223,7 @@ export class World {
       try {
         generateChunk(chunk);
         // M7 persistence: overlay saved edits for this chunk, if any.
-        const saved = this.pendingOverlay && this.pendingOverlay.get(cx + ',' + cz);
+        const saved = this.pendingOverlay && this.pendingOverlay.get(chunkKey(cx, cz));
         if (saved) {
           chunk.data.set(saved);
           chunk.edited = true;
@@ -230,7 +232,7 @@ export class World {
         console.error('chunkgen failed at', cx, cz, e); // log + skip, keep loop alive
         continue;
       }
-      this.chunks.set(cx + ',' + cz, chunk);
+      this.chunks.set(chunkKey(cx, cz), chunk);
       if (this.onChunkReady) this.onChunkReady(chunk);
     }
 
@@ -241,10 +243,10 @@ export class World {
     for (const c of this.chunks.values()) {
       if (lightBudget <= 0) break;
       if (c.lit) continue;
-      if (!this.chunks.has((c.cx - 1) + ',' + c.cz) ||
-          !this.chunks.has((c.cx + 1) + ',' + c.cz) ||
-          !this.chunks.has(c.cx + ',' + (c.cz - 1)) ||
-          !this.chunks.has(c.cx + ',' + (c.cz + 1))) continue;
+      if (!this.chunks.has(chunkKey(c.cx - 1, c.cz)) ||
+          !this.chunks.has(chunkKey(c.cx + 1, c.cz)) ||
+          !this.chunks.has(chunkKey(c.cx, c.cz - 1)) ||
+          !this.chunks.has(chunkKey(c.cx, c.cz + 1))) continue;
       lightChunk(this, c);
       c.dirty = true;
       this._dirty(c.cx - 1, c.cz); this._dirty(c.cx + 1, c.cz);

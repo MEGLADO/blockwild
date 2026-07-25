@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { mulberry32 } from '../core/rng.js';
 import { SEED } from '../core/config.js';
 import { DAY_LEN, SKY_MIN, sunElevation, skyFactor } from '../world/daycycle.js';
+import { clamp, smoothstep } from '../core/math.js';
 
 const SKY_RADIUS = 400;   // sun/moon billboard distance
 const STAR_RADIUS = 450;  // star dome shell
@@ -22,8 +23,6 @@ const C_DAWN = new THREE.Color(0xe8a0b4);
 const C_NIGHT = new THREE.Color(0x0a0e1a);
 const C_SUN_DAY = new THREE.Color(0xfff4e0);
 const C_MOON = new THREE.Color(0x8aa8ff);
-
-function smooth(u) { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); }
 
 // Radial-gradient disc texture for the sun/moon billboards.
 function discTexture(stops) {
@@ -96,10 +95,10 @@ export class Sky {
     const col = this._col;
     const horizon = rising ? C_DAWN : C_DUSK;
     if (elev >= 0) {
-      if (elev < 0.25) col.lerpColors(horizon, C_DAYLOW, smooth(elev / 0.25));
-      else col.lerpColors(C_DAYLOW, C_NOON, smooth((elev - 0.25) / 0.45));
+      if (elev < 0.25) col.lerpColors(horizon, C_DAYLOW, smoothstep(elev / 0.25));
+      else col.lerpColors(C_DAYLOW, C_NOON, smoothstep((elev - 0.25) / 0.45));
     } else {
-      col.lerpColors(horizon, C_NIGHT, smooth(-elev / 0.25));
+      col.lerpColors(horizon, C_NIGHT, smoothstep(-elev / 0.25));
     }
     this.bg.copy(col);
     if (this.scene.fog) this.scene.fog.color.copy(col); // update, don't recreate
@@ -110,8 +109,8 @@ export class Sky {
     const sd = this._sunDir.set(Math.cos(a), Math.sin(a), 0.18).normalize();
     this.sun.position.copy(sd).multiplyScalar(SKY_RADIUS);
     this.moon.position.copy(sd).multiplyScalar(-SKY_RADIUS);
-    this.sun.material.opacity = Math.min(1, Math.max(0, (elev + 0.02) / 0.06));
-    this.moon.material.opacity = Math.min(1, Math.max(0, (-elev + 0.02) / 0.06));
+    this.sun.material.opacity = clamp((elev + 0.02) / 0.06, 0, 1);
+    this.moon.material.opacity = clamp((-elev + 0.02) / 0.06, 0, 1);
     this.stars.material.opacity = 1 - dayFactor;
 
     // Sun by day, cool low moonlight at night; direction swaps at the horizon.

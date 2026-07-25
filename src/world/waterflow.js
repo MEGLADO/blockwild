@@ -21,6 +21,7 @@
 // (4096) queued cells — excess schedules are dropped.
 
 import { WORLD_H } from '../core/config.js';
+import { cellKey } from '../core/keys.js';
 import { BLOCK, isWater, isSolid, waterLevel, waterIdForLevel } from './blocks.js';
 
 const BUDGET = 128;
@@ -41,7 +42,7 @@ export class WaterFlow {
 
   schedule(x, y, z) {
     if (y < 0 || y >= WORLD_H) return;
-    const k = x + ',' + y + ',' + z;
+    const k = cellKey(x, y, z);
     if (this.queued.has(k)) return;
     if (this.queue.length >= MAX_QUEUE) return; // drop excess (ocean churn guard)
     const last = this.lastRun.get(k);

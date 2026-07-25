@@ -5,6 +5,7 @@
 // update() is a no-op and main.js stops breaking/placing too.
 
 import { PlayerPhysics, EYE_HEIGHT } from './physics.js';
+import { clamp } from '../core/math.js';
 
 const FLY_SPEED = 20;       // blocks/s
 const FLY_SPRINT_MULT = 3;  // Shift in fly mode
@@ -45,7 +46,7 @@ export class Controller {
       if (Math.abs(e.movementX) > MAX_MOVE || Math.abs(e.movementY) > MAX_MOVE) return;
       this.yaw -= e.movementX * SENSITIVITY;
       this.pitch -= e.movementY * SENSITIVITY;
-      this.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, this.pitch));
+      this.pitch = clamp(this.pitch, -PITCH_LIMIT, PITCH_LIMIT);
     });
     document.addEventListener('keydown', (e) => {
       if (e.code === 'KeyF' && this.locked) this.toggleMode();

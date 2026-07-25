@@ -11,6 +11,7 @@
 
 import { isWater } from '../world/blocks.js';
 import { moveBody } from '../entities/body.js';
+import { clamp } from '../core/math.js';
 
 export const PLAYER_WIDTH = 0.6;   // AABB x/z size
 export const PLAYER_HEIGHT = 1.8;  // AABB y size
@@ -71,7 +72,7 @@ export class PlayerPhysics {
       if (input.jump) this.vel.y += SWIM_THRUST * dt;
       this.vel.y -= WATER_GRAVITY * dt;
       const riseCap = input.jump && wasBlocked ? SWIM_CLIMB : SWIM_RISE;
-      this.vel.y = Math.min(Math.max(this.vel.y, WATER_SINK), riseCap);
+      this.vel.y = clamp(this.vel.y, WATER_SINK, riseCap);
     } else {
       if (input.jump && this.onGround) {
         this.vel.y = JUMP_VEL;

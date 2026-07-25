@@ -5,6 +5,8 @@
 // skyFactor feeds the mesher's baked vertex light: it is quantized with
 // bucket() so day/night only triggers chunk rebakes on bucket changes.
 
+import { smoothstep } from '../core/math.js';
+
 export const DAY_LEN = 600;   // seconds of daylight
 export const NIGHT_LEN = 600; // seconds of night
 export const CYCLE_LEN = DAY_LEN + NIGHT_LEN;
@@ -20,9 +22,7 @@ export function sunElevation(t) {
 // up, a smooth dusk/dawn ramp around the horizon, floor at night.
 export function skyFactor(t) {
   const e = sunElevation(t);
-  let u = (e + 0.15) / 0.5;
-  if (u < 0) u = 0; else if (u > 1) u = 1;
-  const s = u * u * (3 - 2 * u); // smoothstep
+  const s = smoothstep((e + 0.15) / 0.5);
   return SKY_MIN + (1 - SKY_MIN) * s;
 }
 
