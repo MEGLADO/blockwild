@@ -6,7 +6,7 @@ Run: double-click `start.bat` (or `python serve.py 8000`) then open http://local
 
 Deploy: the game is fully static — copy `index.html`, `src/`, and `vendor/` to any static host (e.g. drag the folder onto Netlify Drop) and share the link.
 
-Test: `node test/run.js` runs the Node smoke tests for the DOM-free world/mesher logic.
+Test: `node test/run.js` runs the Node smoke tests for the DOM-free world/mesher logic. Coverage report: `npx c8 --reporter=text --src src node test/run.js`.
 
 Architecture: DOM-free game logic (`core/`, `world/`, `gameplay/`, `entities/`) is separated from Three.js rendering (`render/`) and DOM UI (`ui/`), and covered by the Node tests.
 

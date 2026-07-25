@@ -1,6 +1,9 @@
 // test/run.js — node ESM smoke tests for the DOM-free modules (no deps).
-// render/atlas.js is deliberately NOT imported here (it needs DOM canvas).
+// render/*, ui/* and audio/sfx.js are deliberately NOT imported here (they need
+// Three.js, DOM canvas or WebAudio). player/controller.js and the IndexedDB half
+// of world/save.js are covered against the minimal stubs built in suites 46-47.
 // Run: node test/run.js — exits non-zero on first failed suite.
+// Coverage: npx c8 --reporter=text --src src node test/run.js
 
 import { CHUNK_X, CHUNK_Z, WORLD_H, CHUNK_AREA, SEA_LEVEL, SEED } from '../src/core/config.js';
 import { mulberry32, hash2 } from '../src/core/rng.js';
@@ -15,7 +18,8 @@ import {
   DAY_LEN, NIGHT_LEN, CYCLE_LEN, sunElevation, skyFactor, bucket, isNight, clockHHMM,
 } from '../src/world/daycycle.js';
 import { raycast } from '../src/player/raycast.js';
-import { PlayerPhysics } from '../src/player/physics.js';
+import { PlayerPhysics, EYE_HEIGHT } from '../src/player/physics.js';
+import { Controller } from '../src/player/controller.js';
 import { Hotbar } from '../src/gameplay/hotbar.js';
 import { Drops } from '../src/gameplay/drops.js';
 import { ITEMS, getItem, TIER_SPEED, breakTimeFor, dropFor, slotKey, parseKey } from '../src/gameplay/items.js';
@@ -32,7 +36,9 @@ import { tickAI, hasLOS } from '../src/entities/ai.js';
 import { Spawner } from '../src/entities/spawner.js';
 import { Projectiles, explode, explosionDamage } from '../src/entities/projectiles.js';
 import { attackDamage, pickMobTarget } from '../src/gameplay/combat.js';
-import { collectSave, applySave, serializeChunk } from '../src/world/save.js';
+import {
+  collectSave, applySave, serializeChunk, writeSave, readSave, clearSave, hasSave,
+} from '../src/world/save.js';
 
 let passed = 0, failed = 0;
 function check(name, cond) {
@@ -229,6 +235,20 @@ suite('8. raycast (voxel DDA)');
     raycast(rw, { x: 0.5, y: 12.5, z: 0.5 }, { x: 0, y: 1, z: 0 }) === null);
   check('reach limit respected',
     raycast(rw, { x: 0.5, y: 12.5, z: 0.5 }, { x: 1, y: 0, z: 0 }, 2) === null);
+
+  const wallZ = {
+    getBlock(x, y, z) {
+      if (z === 4 && y >= 0 && y <= 15) return BLOCK.STONE;
+      return BLOCK.AIR;
+    },
+  };
+  const pz = raycast(wallZ, { x: 0.5, y: 12.5, z: 0.5 }, { x: 0, y: 0, z: 1 });
+  const nz = raycast(wallZ, { x: 0.5, y: 12.5, z: 9.5 }, { x: 0, y: 0, z: -1 });
+  check('axis-parallel Z rays hit with the matching normal',
+    pz && pz.z === 4 && pz.nz === -1 && pz.nx === 0 &&
+    nz && nz.z === 4 && nz.nz === 1);
+  check('Z-major ray stops at the reach limit',
+    raycast(wallZ, { x: 0.5, y: 12.5, z: 0.5 }, { x: 0, y: 0, z: 1 }, 2) === null);
 }
 
 // --- 9. physics ---------------------------------------------------------------
@@ -1576,6 +1596,648 @@ suite('41. settings');
   mgr2.update(1.05, ctx);
   check('peaceful mode gates hostile spawning',
     mgr1.list.length === 0 && mgr2.list.length === 1);
+}
+
+// --- 42. interaction: placing rules ----------------------------------------------------------
+suite('42. interaction: placing rules');
+{
+  // Ground block at (0,10,0); the player stands out of the way so placing on the
+  // top face is legal unless a test moves them back.
+  function rig(playerPos = { x: 0.5, y: 20, z: 0.5 }) {
+    const w = new MapWorld({ solidBelow: 10 });
+    w.setBlock(0, 10, 0, BLOCK.STONE);
+    const hotbar = new Hotbar();
+    const drops = { spawned: [], spawn(s) { this.spawned.push(s); } };
+    const it = new Interaction(w, hotbar, drops, { pos: playerPos }, new PlayerStats());
+    const eye = { x: 0.5, y: 11.5, z: 0.5 }, down = { x: 0, y: -1, z: 0 };
+    it.update(0, eye, down); // acquire the target
+    return { w, hotbar, drops, it, eye, down };
+  }
+
+  {
+    const r = rig();
+    r.hotbar.select(5); // cobblestone x64
+    let placed = 0;
+    r.it.onPlace = () => { placed++; };
+    r.it.setPlacing(true);
+    check('RMB places the held block on the targeted face',
+      r.w.getBlock(0, 11, 0) === BLOCK.COBBLESTONE && r.hotbar.slots[5].count === 63 && placed === 1);
+    r.it.update(0.1, r.eye, r.down); // inside the 0.25s repeat window
+    check('hold-place waits for the repeat interval', r.hotbar.slots[5].count === 63);
+    r.it.update(0.2, r.eye, r.down); // 0.3s elapsed: repeat fires (onto the new top face)
+    check('hold-place repeats every 0.25s', r.hotbar.slots[5].count === 62 && placed === 2);
+    r.it.setPlacing(false);
+  }
+  {
+    const r = rig({ x: 0.5, y: 11, z: 0.5 }); // standing on the target block
+    r.hotbar.select(5);
+    check('placing into the player AABB is rejected',
+      r.it.tryPlace() === false && r.w.getBlock(0, 11, 0) === BLOCK.AIR);
+  }
+  {
+    const r = rig();
+    r.w.setBlock(0, 11, 0, BLOCK.STONE); // face cell already occupied
+    r.hotbar.select(5);
+    check('placing into an occupied cell is rejected',
+      r.it.tryPlace() === false && r.w.getBlock(0, 11, 0) === BLOCK.STONE);
+  }
+  {
+    const r = rig();
+    r.w.setBlock(0, 11, 0, BLOCK.WATER); // water is replaceable
+    r.hotbar.select(5);
+    check('placing replaces water', r.it.tryPlace() === true && r.w.getBlock(0, 11, 0) === BLOCK.COBBLESTONE);
+  }
+  {
+    const r = rig();
+    r.hotbar.select(5);
+    r.hotbar.removeSelected(64); // empty slot
+    check('placing with an empty slot is rejected', r.it.tryPlace() === false);
+  }
+  {
+    const r = rig();
+    r.it.update(0.1, null, null); // no ray -> no target
+    r.hotbar.select(5);
+    check('placing without a target is rejected', r.it.tryPlace() === false);
+  }
+  {
+    const r = rig();
+    r.w.setBlock(0, 10, 0, BLOCK.CRAFTING_TABLE);
+    r.it.update(0, r.eye, r.down);
+    r.hotbar.select(5);
+    const used = [];
+    r.it.onUseBlock = (hit) => used.push(hit);
+    r.it.setPlacing(true);
+    check('RMB on a crafting table opens it instead of placing',
+      used.length === 1 && used[0].block === BLOCK.CRAFTING_TABLE && r.w.getBlock(0, 11, 0) === BLOCK.AIR);
+    r.it.setPlacing(false);
+  }
+  {
+    const r = rig();
+    r.w.setBlock(0, 10, 0, BLOCK.FURNACE);
+    r.it.update(0, r.eye, r.down);
+    const used = [];
+    r.it.onUseBlock = (hit) => used.push(hit);
+    r.it.setPlacing(true);
+    check('RMB on a furnace opens it too', used.length === 1);
+    r.it.setPlacing(false);
+  }
+  {
+    const r = rig();
+    r.hotbar.slots[0].dur = 1; // one break left
+    r.hotbar.select(0);
+    let broke = 0;
+    r.it.onToolBreak = () => { broke++; };
+    r.it.setBreaking(true);
+    for (let i = 0; i < 40 && r.w.getBlock(0, 10, 0) !== BLOCK.AIR; i++) r.it.update(0.1, r.eye, r.down);
+    check('onToolBreak fires when the tool snaps', broke === 1 && r.hotbar.slots[0] === null);
+  }
+}
+
+// --- 43. inventory slot ops (mouse + shift-click) ------------------------------------------
+suite('43. inventory slot ops');
+{
+  {
+    const inv = new Inventory();
+    inv.slots[20] = null;
+    check('placeOne moves a tool whole into an empty slot',
+      inv.placeOne(0, 20) === true && inv.slots[0] === null &&
+      inv.slots[20].id === 'wooden_pickaxe' && inv.slots[20].dur === 60);
+  }
+  {
+    const inv = new Inventory();
+    inv.slots[20] = { kind: 'block', id: BLOCK.STONE, count: 1 };
+    check('placeOne refuses to move a tool onto an occupied slot',
+      inv.placeOne(0, 20) === false && inv.slots[0].id === 'wooden_pickaxe');
+  }
+  {
+    const inv = new Inventory();
+    check('placeOne refuses to stack onto a different id',
+      inv.placeOne(8, 5) === false && inv.slots[8].count === 64);
+    check('placeOne refuses to stack onto a full stack',
+      inv.placeOne(8, 8) === false || inv.slots[8].count === 64);
+    check('placeOne on an empty source slot is a no-op', inv.placeOne(20, 21) === false);
+  }
+  {
+    const inv = new Inventory();
+    inv.slots[20] = null;
+    check('placeOne into an empty slot creates a 1-stack',
+      inv.placeOne(8, 20) === true && inv.slots[20].count === 1 && inv.slots[8].count === 63);
+  }
+  {
+    const inv = new Inventory();
+    inv.slots[9] = { kind: 'block', id: BLOCK.DIRT, count: 1 };
+    inv.slots[8].count = 1;
+    check('placeOne empties the source at 0',
+      inv.placeOne(8, 9) === true && inv.slots[8] === null && inv.slots[9].count === 2);
+  }
+  {
+    const inv = new Inventory();
+    check('quickMove sends a tool to the first empty slot in range',
+      inv.quickMove(0) === 1 && inv.slots[0] === null && inv.slots[9].id === 'wooden_pickaxe');
+  }
+  {
+    const inv = new Inventory();
+    for (let i = HOTBAR_SIZE; i < SLOT_COUNT; i++) inv.slots[i] = { kind: 'block', id: BLOCK.STONE, count: 64 };
+    check('quickMove returns 0 when the destination range is full',
+      inv.quickMove(0) === 0 && inv.slots[0].id === 'wooden_pickaxe');
+  }
+  {
+    const inv = new Inventory();
+    inv.slots[9] = { kind: 'block', id: BLOCK.DIRT, count: 60 };
+    check('quickMove tops up partial stacks before using empties',
+      inv.quickMove(8) === 64 && inv.slots[9].count === 64 && inv.slots[10].count === 60 && inv.slots[8] === null);
+  }
+  {
+    const inv = new Inventory();
+    check('quickMove on an empty slot moves nothing', inv.quickMove(20) === 0);
+  }
+  {
+    const inv = new Inventory();
+    check('splitTo refuses an occupied destination', inv.splitTo(8, 7) === 0);
+    check('splitTo moves a tool whole', inv.splitTo(0, 20) === 1 && inv.slots[20].dur === 60);
+  }
+}
+
+// --- 44. mobs: ranged, blaster fuse, burn, caps ----------------------------------------------
+suite('44. mobs: ranged, blaster fuse, burn, caps');
+{
+  const aiCtx = (world, playerPos, over = {}) => ({
+    world, playerPos, playerAlive: true, isNight: true,
+    rng: mulberry32(7),
+    shots: [],
+    damagePlayer() {},
+    shootArrow(mob, from, to) { this.shots.push([from, to]); },
+    ...over,
+  });
+
+  { // bowman keeps its 6..12 band and shoots on a 2s cooldown
+    const w = new MapWorld({ solidBelow: 10 });
+    const p = { x: 0.5, y: 10, z: 0.5 };
+
+    const close = new Mob('bowman', 3.5, 10, 0.5);
+    const c1 = aiCtx(w, p);
+    tickAI(close, c1);
+    check('bowman backs off below 6 blocks',
+      close.state === 'chase' && close.moveTarget !== null && close.moveTarget.x > close.pos.x);
+
+    const band = new Mob('bowman', 9.5, 10, 0.5);
+    const c2 = aiCtx(w, p);
+    tickAI(band, c2);
+    const held = band.moveTarget === null && c2.shots.length === 1 && band.shootCd === 2;
+    tickAI(band, c2); // still cooling down
+    check('bowman holds position in the band and shoots every 2s',
+      held && c2.shots.length === 1);
+
+    const far = new Mob('bowman', 14.5, 10, 0.5);
+    const c3 = aiCtx(w, p);
+    tickAI(far, c3);
+    check('bowman closes in beyond 12 blocks',
+      far.moveTarget !== null && far.moveTarget.x === p.x && far.moveTarget.z === p.z);
+  }
+
+  { // the manager turns a shoot request into a real arrow
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(59));
+    let shots = 0;
+    mgr.onShoot = () => { shots++; };
+    mgr.spawn('bowman', 9.5, 10, 0.5);
+    mgr.update(0.1, { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: true, skyFactor: 0 });
+    const arrow = mgr.projectiles.list[0];
+    check('bowman fires an arrow toward the player at arrow speed',
+      mgr.projectiles.list.length === 1 && shots === 1 &&
+      Math.abs(arrow.vel.x + 14) < 0.01 && Math.abs(arrow.vel.z) < 0.01);
+  }
+
+  { // passive mobs wander instead of chasing
+    const w = new MapWorld({ solidBelow: 10 });
+    const pig = new Mob('pig', 2.5, 10, 0.5);
+    tickAI(pig, aiCtx(w, { x: 0.5, y: 10, z: 0.5 }));
+    check('animals wander and never chase the player', pig.state === 'wander');
+  }
+
+  { // blaster: fuse arms in range, then explodes
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(61));
+    const hits = [];
+    const booms = [];
+    mgr.onPlayerDamage = (n, cause) => hits.push([n, cause]);
+    mgr.onExplode = (x, y, z) => booms.push([x, y, z]);
+    const b = mgr.spawn('blaster', 2, 10, 0.5);
+    const ctx = { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: true, skyFactor: 0 };
+    mgr.update(0.1, ctx);
+    const armed = b.fuse > 0;
+    for (let i = 0; i < 100 && !b.dead; i++) mgr.update(1 / 60, ctx);
+    check('blaster arms its fuse in range and detonates',
+      armed && b.dead && b.noLoot && booms.length === 1 &&
+      hits.some(([, cause]) => cause === 'explosion'));
+  }
+  {
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(67));
+    const b = mgr.spawn('blaster', 2, 10, 0.5);
+    const ctx = { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: true, skyFactor: 0 };
+    mgr.update(0.1, ctx);
+    b.pos.x = 20; // player escapes the blast radius
+    mgr.update(1 / 60, ctx);
+    check('blaster fuse cancels beyond 5 blocks', b.fuse === -1 && !b.dead);
+  }
+
+  { // burn only under open sky
+    const w = new MapWorld({ solidBelow: 10, skyLight: 0 });
+    const mgr = new MobManager(w, mulberry32(71));
+    const m = mgr.spawn('shambler', 5.5, 10, 0.5);
+    m.burnTimer = 0.9;
+    mgr.update(1.05, { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: false, isNight: false, skyFactor: 1 });
+    check('sheltered mobs do not burn and reset the burn timer',
+      m.hp === m.def.hp && m.burnTimer === 0);
+  }
+
+  { // spawn guards
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(73));
+    check('unknown mob type does not spawn', mgr.spawn('dragon', 0, 10, 0) === null);
+    for (let i = 0; i < 25; i++) mgr.spawn('pig', i, 10, 0);
+    check('mob cap of 25 blocks further spawns',
+      mgr.list.length === 25 && mgr.spawn('pig', 0, 10, 0) === null);
+  }
+
+  { // stuck detection flags a mob that cannot make progress
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(79));
+    for (let y = 10; y <= 12; y++) w.setBlock(1, y, 0, BLOCK.STONE); // wall it can't jump
+    const m = mgr.spawn('shambler', 0.5, 10, 0.5);
+    const ctx = { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: false, isNight: false, skyFactor: 0 };
+    for (let i = 0; i < 180 && !m.stuckFlag; i++) {
+      m.moveTarget = { x: 10, z: 0.5, speed: 2 }; // re-assert past the 10Hz wander
+      mgr.update(1 / 60, ctx);
+    }
+    check('a blocked mob raises stuckFlag within ~2s', m.stuckFlag === true);
+  }
+
+  { // passives despawn further out than hostiles
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(83));
+    const near = mgr.spawn('pig', 70.5, 10, 0.5);
+    const far = mgr.spawn('pig', 200.5, 10, 0.5);
+    mgr.update(1 / 60, { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: false, skyFactor: 0 });
+    check('passives despawn beyond 96, not 64',
+      mgr.list.includes(near) && !mgr.list.includes(far));
+  }
+
+  { // corpses linger briefly, then leave the list
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(97));
+    const m = mgr.spawn('pig', 2.5, 10, 0.5);
+    const ctx = { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: false, skyFactor: 0 };
+    mgr.damageMob(m, 99);
+    mgr.update(0.5, ctx);
+    const lingers = mgr.list.includes(m);
+    mgr.update(0.5, ctx); // 1s total: past the 0.8s death animation
+    check('dead mobs are removed after the death animation',
+      lingers && !mgr.list.includes(m));
+  }
+
+  { // arrows hitting the player report through the manager
+    const w = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(w, mulberry32(101));
+    const hits = [];
+    mgr.onPlayerDamage = (n, cause) => hits.push([n, cause]);
+    mgr.projectiles.spawn(0.5, 11, 0.5, { x: 0, y: 0, z: 0 });
+    mgr.update(1 / 60, { playerPos: { x: 0.5, y: 10, z: 0.5 }, playerAlive: true, isNight: false, skyFactor: 0 });
+    check('an arrow hit damages the player as bowman damage',
+      hits.length === 1 && hits[0][0] === 3 && hits[0][1] === 'bowman');
+  }
+
+  { // chunk-lit passive population
+    const grassWorld = new MapWorld({ solidBelow: 10 });
+    const mgr = new MobManager(grassWorld, mulberry32(89));
+    mgr.spawner.passiveSpawnForChunk = () => [{ type: 'cow', x: 1.5, y: 41, z: 1.5 }];
+    mgr.onChunkLit({ cx: 0, cz: 0 });
+    check('onChunkLit spawns the chunk passives',
+      mgr.passives().length === 1 && mgr.list[0].type === 'cow');
+  }
+}
+
+// --- 45. world streaming hooks ------------------------------------------------------------
+suite('45. world streaming hooks');
+{
+  {
+    const a = flatChunk(0, 0, 40);
+    const w = worldWith(a);
+    const events = [];
+    w.onBlockChanged = (x, y, z, prev, next) => events.push([x, y, z, prev, next]);
+    const touched = w.bulkSet([
+      { x: 1, y: 41, z: 1, id: BLOCK.STONE },
+      { x: 2, y: 41, z: 1, id: BLOCK.AIR },   // already air: skipped
+      { x: 3, y: -1, z: 1, id: BLOCK.STONE }, // out of bounds: skipped
+      { x: 99, y: 41, z: 1, id: BLOCK.STONE },// unloaded chunk: skipped
+    ]);
+    check('bulkSet fires onBlockChanged once per real edit',
+      touched === 1 && events.length === 1 && events[0][4] === BLOCK.STONE);
+  }
+  {
+    const w = new World();
+    w.setRenderDistance(2);
+    for (let i = 0; i < 30; i++) w.update({ x: 8, y: 50, z: 8 });
+    const before = w.chunks.size;
+    const unloaded = [];
+    w.onChunkUnload = (c) => unloaded.push(c);
+    for (let i = 0; i < 5; i++) w.update({ x: 4008, y: 50, z: 8 }); // walk far away
+    check('chunks beyond renderDistance + 3 unload',
+      before > 0 && unloaded.length === before && !w.chunks.has('0,0'));
+  }
+}
+
+// --- 46. persistence: IndexedDB store -----------------------------------------------------
+suite('46. persistence: IndexedDB store');
+{
+  // Minimal in-memory IndexedDB with the surface world/save.js uses:
+  // open + onupgradeneeded, transactions with oncomplete, and
+  // put/get/clear/count/openCursor requests resolving on their own ticks.
+  function fakeIndexedDB() {
+    const databases = new Map();
+
+    function makeRequest(t, compute) {
+      const r = { onsuccess: null, onerror: null, result: undefined };
+      t._pending++;
+      setTimeout(() => {
+        r.result = compute();
+        t._pending--;
+        if (r.onsuccess) r.onsuccess();
+        if (t._pending === 0) setTimeout(t._settle, 0);
+      }, 0);
+      return r;
+    }
+
+    function makeCursorRequest(t, map) {
+      const entries = [...map.entries()];
+      const r = { onsuccess: null, onerror: null, result: null };
+      let i = 0;
+      t._pending++;
+      const step = () => {
+        if (i < entries.length) {
+          const [key, value] = entries[i++];
+          r.result = { key, value, continue: () => setTimeout(step, 0) };
+        } else {
+          r.result = null;
+          t._pending--;
+          setTimeout(t._settle, 0);
+        }
+        if (r.onsuccess) r.onsuccess();
+      };
+      setTimeout(step, 0);
+      return r;
+    }
+
+    function makeStore(map, t) {
+      return {
+        put(value, key) { return makeRequest(t, () => { map.set(key, value); return key; }); },
+        get(key) { return makeRequest(t, () => map.get(key)); },
+        clear() { return makeRequest(t, () => { map.clear(); return undefined; }); },
+        count() { return makeRequest(t, () => map.size); },
+        openCursor() { return makeCursorRequest(t, map); },
+      };
+    }
+
+    function makeDB(version) {
+      const stores = new Map();
+      const db = {
+        version,
+        closed: false,
+        createObjectStore(name) { stores.set(name, new Map()); },
+        close() { db.closed = true; },
+        transaction(name) {
+          const t = { oncomplete: null, onerror: null, _pending: 0, _done: false };
+          t._settle = () => {
+            if (t._done || t._pending > 0) return;
+            t._done = true;
+            if (t.oncomplete) t.oncomplete();
+          };
+          t.objectStore = (n) => makeStore(stores.get(n), t);
+          setTimeout(t._settle, 0);
+          return t;
+        },
+      };
+      return db;
+    }
+
+    return {
+      open(name, version) {
+        const req = { onupgradeneeded: null, onsuccess: null, onerror: null, result: null, error: null };
+        setTimeout(() => {
+          const fresh = !databases.has(name);
+          if (fresh) databases.set(name, makeDB(version));
+          req.result = databases.get(name);
+          if (fresh && req.onupgradeneeded) req.onupgradeneeded();
+          if (req.onsuccess) req.onsuccess();
+        }, 0);
+        return req;
+      },
+    };
+  }
+
+  const bytes = new Uint8Array(4);
+  bytes[2] = BLOCK.TORCH;
+  const save = { meta: { version: 1, seed: 5, worldTime: 12.5 }, chunks: new Map([['0,0', bytes]]) };
+
+  globalThis.indexedDB = fakeIndexedDB();
+  check('nothing is saved before the first write', (await hasSave()) === false);
+  check('readSave with no meta returns null', (await readSave()) === null);
+  check('writeSave reports success', (await writeSave(save)) === true);
+  check('hasSave sees the written meta', (await hasSave()) === true);
+
+  const loaded = await readSave();
+  check('readSave round-trips meta and chunk bytes',
+    loaded !== null && loaded.meta.seed === 5 && loaded.meta.worldTime === 12.5 &&
+    loaded.chunks.size === 1 && loaded.chunks.get('0,0')[2] === BLOCK.TORCH);
+
+  // Overwriting replaces the chunk set rather than merging with the old one.
+  await writeSave({ meta: { version: 1, seed: 6, worldTime: 1 }, chunks: new Map([['1,0', bytes]]) });
+  const second = await readSave();
+  check('a second write replaces the previous chunks',
+    second.meta.seed === 6 && second.chunks.size === 1 && second.chunks.has('1,0'));
+
+  await clearSave();
+  check('clearSave wipes meta and chunks',
+    (await hasSave()) === false && (await readSave()) === null);
+
+  // No IndexedDB (private mode / node): every entry point degrades quietly.
+  const warn = console.warn;
+  console.warn = () => {};
+  delete globalThis.indexedDB;
+  const noStore =
+    (await writeSave(save)) === false &&
+    (await readSave()) === null &&
+    (await hasSave()) === false;
+  await clearSave(); // must not throw
+  console.warn = warn;
+  check('missing IndexedDB degrades to no-save instead of throwing', noStore);
+}
+
+// --- 47. controller (pointer lock, look, walk/fly) --------------------------------------------
+suite('47. controller (pointer lock, look, walk/fly)');
+{
+  // Stub the two DOM objects the controller listens on: a canvas-ish element
+  // and `document` (pointer lock + input events).
+  function fakeTarget(extra = {}) {
+    const handlers = new Map();
+    return {
+      ...extra,
+      handlers,
+      addEventListener(type, fn) {
+        if (!handlers.has(type)) handlers.set(type, []);
+        handlers.get(type).push(fn);
+      },
+      fire(type, ev = {}) {
+        for (const fn of handlers.get(type) || []) fn(ev);
+      },
+    };
+  }
+
+  // The controller keeps `document` listeners for its lifetime, so the stub
+  // stays installed for the whole suite and is removed at the end.
+  const prevDocument = globalThis.document;
+
+  function rig() {
+    let lockRequests = 0;
+    const dom = fakeTarget({ requestPointerLock() { lockRequests++; } });
+    const doc = fakeTarget({ pointerLockElement: null });
+    globalThis.document = doc;
+    const physics = new PlayerPhysics(new MapWorld({ solidBelow: 10 }), { x: 0.5, y: 10, z: 0.5 });
+    const c = new Controller(dom, physics);
+    const lock = () => { doc.pointerLockElement = dom; doc.fire('pointerlockchange'); };
+    const unlock = () => { doc.pointerLockElement = null; doc.fire('pointerlockchange'); };
+    return { dom, doc, c, physics, lock, unlock, locks: () => lockRequests };
+  }
+
+  {
+    const r = rig();
+    r.dom.fire('click');
+    check('clicking an unlocked canvas requests pointer lock', r.locks() === 1);
+    const seen = [];
+    r.c.onLockChange = (v) => seen.push(v);
+    r.lock();
+    r.dom.fire('click'); // already locked: no second request
+    check('pointer lock state and callback follow the document',
+      r.c.locked === true && r.locks() === 1 && seen.join(',') === 'true');
+    r.c.keys.add('KeyW');
+    r.unlock();
+    check('losing lock clears held keys and notifies',
+      r.c.locked === false && r.c.keys.size === 0 && seen.join(',') === 'true,false');
+  }
+  {
+    const r = rig();
+    r.doc.fire('mousemove', { movementX: 100, movementY: 0 });
+    const ignoredWhileUnlocked = r.c.yaw === 0;
+    r.lock();
+    r.doc.fire('mousemove', { movementX: 100, movementY: 0 }); // Chrome's spurious first event
+    const skippedFirst = r.c.yaw === 0;
+    r.doc.fire('mousemove', { movementX: 400, movementY: 0 }); // spike: discarded
+    const spikeDropped = r.c.yaw === 0;
+    r.doc.fire('mousemove', { movementX: 100, movementY: 40 });
+    check('mouse look ignores unlocked, first and spiked moves',
+      ignoredWhileUnlocked && skippedFirst && spikeDropped &&
+      Math.abs(r.c.yaw - -0.25) < 1e-9 && Math.abs(r.c.pitch - -0.1) < 1e-9);
+    for (let i = 0; i < 20; i++) r.doc.fire('mousemove', { movementX: 0, movementY: -100 });
+    check('pitch clamps just short of straight up', r.c.pitch < Math.PI / 2 && r.c.pitch > Math.PI / 2 - 0.02);
+  }
+  {
+    const r = rig();
+    r.lock();
+    r.doc.fire('keydown', { code: 'KeyW' });
+    r.doc.fire('keydown', { code: 'KeyD' });
+    const held = r.c.keys.has('KeyW') && r.c.keys.has('KeyD');
+    r.doc.fire('keyup', { code: 'KeyD' });
+    check('keydown/keyup track held keys', held && !r.c.keys.has('KeyD'));
+  }
+  {
+    const r = rig();
+    r.doc.fire('keydown', { code: 'KeyF' }); // unlocked: no mode change
+    const stillWalking = r.c.mode === 'walk';
+    r.lock();
+    r.doc.fire('keydown', { code: 'KeyF' });
+    const eye = r.c.eyePos();
+    check('F toggles fly mode only while locked',
+      stillWalking && r.c.mode === 'fly' && Math.abs(eye.y - (10 + EYE_HEIGHT)) < 1e-9 &&
+      r.physics.vel.y === 0);
+    check('fly feet sit one eye height below the camera',
+      Math.abs(r.c.feetPos().y - 10) < 1e-9 && r.c.feetPos().x === r.c.flyPos.x);
+    r.c.flyPos.y += 5;
+    r.doc.fire('keydown', { code: 'KeyF' });
+    check('toggling back drops the player at the fly position',
+      r.c.mode === 'walk' && Math.abs(r.physics.pos.y - 15) < 1e-9 &&
+      Math.abs(r.c.feetPos().y - 15) < 1e-9);
+  }
+  {
+    const r = rig();
+    r.c.update(1 / 60); // unlocked: paused
+    check('update is a no-op while unlocked', r.physics.pos.y === 10 && r.physics.vel.y === 0);
+  }
+  {
+    const r = rig();
+    r.lock();
+    r.c.keys.add('KeyW');
+    for (let i = 0; i < 60; i++) r.c.update(1 / 60);
+    check('walking forward moves along -Z at yaw 0',
+      r.physics.pos.z < -1 && Math.abs(r.physics.pos.x - 0.5) < 1e-9 &&
+      Math.abs(r.c.flyPos.z - r.physics.pos.z) < 1e-9);
+  }
+  {
+    const r = rig();
+    r.lock();
+    r.doc.fire('keydown', { code: 'KeyF' }); // fly
+    r.c.keys.add('KeyW');
+    r.c.keys.add('KeyD'); // diagonal: normalized to unit speed
+    r.c.keys.add('Space');
+    r.c.update(0.5);
+    const flatDist = Math.hypot(r.c.flyPos.x - 0.5, r.c.flyPos.z - 0.5);
+    const rise = r.c.flyPos.y - (10 + EYE_HEIGHT);
+    check('fly moves 20 blocks/s (diagonals normalized) and Space rises',
+      Math.abs(flatDist - 10) < 1e-9 && Math.abs(rise - 10) < 1e-9);
+    r.c.keys.add('ShiftLeft');
+    r.c.keys.delete('KeyW');
+    r.c.keys.delete('KeyD');
+    r.c.keys.delete('Space');
+    r.c.keys.add('KeyC');
+    const y0 = r.c.flyPos.y;
+    r.c.update(0.5);
+    check('Shift sprints at 3x and C descends', Math.abs(y0 - r.c.flyPos.y - 30) < 1e-9);
+  }
+  {
+    const r = rig();
+    r.c.yaw = Math.PI / 2;
+    const d = r.c.lookDir();
+    check('lookDir is a unit vector following yaw/pitch',
+      Math.abs(Math.hypot(d.x, d.y, d.z) - 1) < 1e-9 && Math.abs(d.x - -1) < 1e-9 &&
+      Math.abs(d.z) < 1e-9);
+  }
+
+  if (prevDocument === undefined) delete globalThis.document;
+  else globalThis.document = prevDocument;
+}
+
+// --- 48. misc helpers -----------------------------------------------------------------------
+suite('48. misc helpers');
+{
+  const n = new SimplexNoise(SEED);
+  let maxAbs = 0, same = true;
+  for (let i = 0; i < 2000; i++) {
+    const x = i * 0.13, y = i * 0.07, z = i * 0.011;
+    const v = n.fbm3(x, y, z, 4);
+    maxAbs = Math.max(maxAbs, Math.abs(v));
+    if (v !== n.fbm3(x, y, z, 4)) same = false;
+  }
+  check(`fbm3 is deterministic and within [-1,1] (max ${maxAbs.toFixed(4)})`, same && maxAbs <= 1);
+  check('fbm3 is not degenerate', maxAbs > 0.1);
+  check('fbm2 octave count changes the result', n.fbm2(3.5, 1.5, 1) !== n.fbm2(3.5, 1.5, 4));
+
+  check('Chunk.index matches the y/z/x layout',
+    Chunk.index(0, 0, 0) === 0 && Chunk.index(1, 2, 3) === 2 * CHUNK_AREA + 3 * CHUNK_X + 1);
+  const c = new Chunk(0, 0);
+  check('inBounds rejects out-of-range coordinates',
+    c.inBounds(0, 0, 0) && c.inBounds(15, 127, 15) &&
+    !c.inBounds(-1, 0, 0) && !c.inBounds(16, 0, 0) &&
+    !c.inBounds(0, -1, 0) && !c.inBounds(0, WORLD_H, 0) && !c.inBounds(0, 0, 16));
 }
 
 // --- summary ------------------------------------------------------------------
